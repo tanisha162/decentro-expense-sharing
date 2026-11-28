@@ -216,11 +216,16 @@ function renderPairwiseBalances(balances) {
   }
 
   container.innerHTML = items.map(item => {
-    // Look up user IDs for prefilling modal
-    const debtorUser = currentMembers.find(m => m.name === item.debtor);
-    const creditorUser = currentMembers.find(m => m.name === item.creditor);
-    const debtorId = debtorUser ? debtorUser.id : '';
-    const creditorId = creditorUser ? creditorUser.id : '';
+    // Pairwise balances are keyed by display name, and several members
+    // can share one name — the debt shown for "Rahul" may belong to (or
+    // be an aggregate across) any of them, so a name only identifies one
+    // member when exactly one member has it. Otherwise resolve to 0 so
+    // the settle modal leaves that side un-prefilled instead of
+    // asserting the wrong person: the old code used Array.find, which
+    // always returned the first same-named member, so settling a debt
+    // owed by the second Rahul recorded the payment against the first.
+    const debtorId = resolveMemberIdByName(item.debtor);
+    const creditorId = resolveMemberIdByName(item.creditor);
 
     return `
       <div class="p-4 rounded-2xl border border-slate-200/90 hover:border-indigo-200 hover:shadow-sm bg-slate-50/50 flex flex-col justify-between transition">
@@ -565,6 +570,16 @@ async function loadAnalytics(groupId) {
   }
 }
 
+// Resolve a display name to a member id for prefilling the settle
+// modal. Pairwise balances are keyed by name, and several members can
+// share one — return the id only when exactly one member has the name,
+// otherwise 0 so the caller leaves that side un-prefilled (see
+// renderPairwiseBalances) instead of picking the wrong same-named member.
+function resolveMemberIdByName(name) {
+  const matches = currentMembers.filter(m => m.name === name);
+  return matches.length === 1 ? matches[0].id : 0;
+}
+
 // Settlement modal pre-fill
 function openSettleModal(payerId, payeeId, amount) {
   const payerSelect = document.getElementById('settlePayer');
@@ -572,10 +587,13 @@ function openSettleModal(payerId, payeeId, amount) {
   const amtInput = document.getElementById('settleAmount');
   const notesInput = document.getElementById('settleNotes');
 
-  // Populate options with current members
+  // Populate options with current members. A 0 id means the name was
+  // ambiguous (several members share it) or unknown: offer an explicit
+  // "Select member..." choice instead of pre-asserting a person, so the
+  // settlement cannot be recorded against the wrong same-named member.
   const optionsHtml = currentMembers.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
-  payerSelect.innerHTML = optionsHtml;
-  payeeSelect.innerHTML = optionsHtml;
+  payerSelect.innerHTML = (payerId ? '' : '<option value="" selected>Select member...</option>') + optionsHtml;
+  payeeSelect.innerHTML = (payeeId ? '' : '<option value="" selected>Select member...</option>') + optionsHtml;
 
   if (payerId) payerSelect.value = payerId;
   if (payeeId) payeeSelect.value = payeeId;
@@ -649,6 +667,13 @@ async function submitSettlement(e) {
   const payee_id = parseInt(document.getElementById('settlePayee').value);
   const amount = parseFloat(document.getElementById('settleAmount').value);
   const notes = document.getElementById('settleNotes').value;
+
+  // A blank select (ambiguous same-named member left un-prefilled by
+  // openSettleModal) parses to NaN: refuse instead of sending it.
+  if (!payer_id || !payee_id) {
+    showToast("Please choose both payer and payee", "error");
+    return;
+  }
 
   if (payer_id === payee_id) {
     showToast("Payer and payee cannot be the same user", "error");
