@@ -173,3 +173,63 @@ def test_duplicate_names_never_owe_themselves(client):
     assert data["net_balances"]["Rahul"] == -500.0
     assert data["net_balances"]["Mohit"] == 500.0
     assert round(sum(data["net_balances"].values()), 2) == 0.0
+
+def test_duplicate_names_simplified_debts_never_owe_themselves(client):
+    """
+    The pairwise fix (no "Rahul owes Rahul") did not reach the
+    simplified-debts list: when one Rahul was the debtor and the other
+    the creditor, the response said balances were empty and the Rahul
+    bucket netted to zero, yet simplified_debts still told Rahul to pay
+    Rahul — a settlement the UI/CSV would render as a real payment.
+    Same-name debtor/creditor pairs must be skipped there too, while a
+    real debt to a differently-named user still settles.
+    """
+    g_id = client.post("/groups", json={"name": "Goa Trip"}).json()["id"]
+    r1 = client.post("/users", json={"name": "Rahul"}).json()["id"]
+    r2 = client.post("/users", json={"name": "Rahul"}).json()["id"]
+    mohit = client.post("/users", json={"name": "Mohit"}).json()["id"]
+
+    for uid in [r1, r2]:
+        client.post(f"/groups/{g_id}/members", json={"user_id": uid})
+
+    # Rahul#2 pays 300 dinner split equally: Rahul#1 owes Rahul#2 150.
+    client.post("/expenses", json={
+        "group_id": g_id,
+        "paid_by": r2,
+        "amount": 300.0,
+        "description": "Dinner"
+    })
+
+    res = client.get(f"/groups/{g_id}/balances")
+    assert res.status_code == 200
+    data = res.json()
+
+    # The name-keyed view says nothing is owed; simplified must agree.
+    assert data["balances"] == {}
+    assert data["net_balances"] == {"Rahul": 0.0}
+    assert data["simplified_debts"] == []
+
+    # Mohit joins and pays 300 lunch split equally: each member owes
+    # Mohit 100. Rahul#1 now owes Mohit 100 (real) plus 150 to Rahul#2
+    # (internal); Rahul#2 is owed 150 by Rahul#1 but owes Mohit 100.
+    client.post(f"/groups/{g_id}/members", json={"user_id": mohit})
+    client.post("/expenses", json={
+        "group_id": g_id,
+        "paid_by": mohit,
+        "amount": 300.0,
+        "description": "Lunch"
+    })
+
+    res = client.get(f"/groups/{g_id}/balances")
+    assert res.status_code == 200
+    data = res.json()
+
+    # No simplified debt may name the same person on both sides.
+    for d in data["simplified_debts"]:
+        assert d["from_user_name"] != d["to_user_name"]
+    # The real debt survives: the Rahul bucket owes Mohit 200 in total.
+    assert data["balances"]["Rahul"]["owes"]["Mohit"] == 200.0
+    assert data["net_balances"]["Rahul"] == -200.0
+    assert data["net_balances"]["Mohit"] == 200.0
+    assert sum(d["amount"] for d in data["simplified_debts"]) == 200.0
+    assert round(sum(data["net_balances"].values()), 2) == 0.0

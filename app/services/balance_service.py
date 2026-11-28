@@ -166,10 +166,16 @@ def calculate_pairwise_balances_for_group(
         creditor_id, creditor_amount = creditors[c_idx]
 
         settle_amt = min(debtor_amount, creditor_amount)
-        if settle_amt > 0.005:
-            d_name = user_map[debtor_id].name if debtor_id in user_map else f"User {debtor_id}"
-            c_name = user_map[creditor_id].name if creditor_id in user_map else f"User {creditor_id}"
-            
+        d_name = user_map[debtor_id].name if debtor_id in user_map else f"User {debtor_id}"
+        c_name = user_map[creditor_id].name if creditor_id in user_map else f"User {creditor_id}"
+        if settle_amt > 0.005 and d_name != c_name:
+            # Two members sharing a display name: a debt between them
+            # would render as e.g. "Rahul owes Rahul", which is
+            # meaningless in this name-keyed response — the pairwise
+            # section already skips such pairs and the shared name
+            # bucket nets to zero. Still consume the matched amounts:
+            # the transfer is internal to the bucket, so it settles
+            # nothing a differently-named user is owed.
             simplified_debts.append(
                 SimplifiedDebt(
                     from_user_id=debtor_id,
